@@ -21,7 +21,7 @@ from datetime import datetime
 from collections import OrderedDict
 
 sys.path.insert(0, '/workspace/autoresearch/lib')
-from weight_compiler import (
+from weight_compiler_v2 import (
     compile_program, make_registers,
     ADD, MUL, SUB, MOV, CONST, CMPL, CMPE, NOP, RECIP, ROUND
 )
