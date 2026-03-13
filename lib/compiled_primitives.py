@@ -484,7 +484,7 @@ class CompiledRoundFFN(nn.Module):
             # At exact half-integer, step produces S*0 = 0. Add eps=0.01 to bias.
             # This shifts the transition 0.01/S = 0.0005 earlier. Imperceptible
             # for all practical values but catches the exact 0.5 case.
-            adj = 1.0  # At exact boundary: ReLU(1.0) - ReLU(0.0) = 1.0 exactly
+            adj = 0.0  # No bias shift — exact 0.5 rounds down, correction steps handle it
             
             # h_pos = ReLU(S * (x - threshold) + adj)
             self.W1[h, src_a] = S

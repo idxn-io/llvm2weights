@@ -1,4 +1,4 @@
-# autoresearch — Analytical Weight Compiler for Transformers
+# llvm2weights — Analytical Weight Compiler for Transformers
 
 ## Structure
 
@@ -28,7 +28,7 @@ python tests/test_compiler.py     # ~5s, validates C → transformer pipeline (n
 
 ## Known Issues
 
-- **GCD with 3+ srem iterations:** PWL ROUND/RECIP accumulate floating-point
+- **GCD with 3+ srem iterations:** ROUND had a bias bug (adj=1.0 created dead zones near half-integers).
   drift across loop iterations. Single-iteration srem (sdiv, collatz_step) is exact.
   Multi-iteration (gcd with large inputs) drifts. Fix: higher PWL resolution or
   error-correcting ROUND.

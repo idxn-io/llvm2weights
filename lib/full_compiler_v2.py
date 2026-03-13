@@ -324,6 +324,8 @@ class FullCompilerV2:
         rem = self.alloc_reg(f'_rem_r{dst_name}')
         self.emit(MUL, q_round, abs_b, qb_final)
         self.emit(SUB, abs_a, qb_final, rem)
+        # Snap remainder to exact integer — prevents drift in loop feedback
+        self.emit(ROUND, rem, 0, rem)
         
         # Apply sign of dividend
         neg_rem = self.alloc_reg(f'_nrem_r{dst_name}')

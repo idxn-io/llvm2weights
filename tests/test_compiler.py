@@ -82,7 +82,7 @@ int collatz_step(int n) {
 test("gcd", """
 int gcd(int x, int y) {
     while (y != 0) { int r = x % y; x = y; y = r; } return x;
-}""", "gcd", [([12,8], 4)])  # Only 2-iteration case passes with real FFN ROUND
+}""", "gcd", [([12,8], 4), ([15,5], 5), ([17,13], 1), ([48,18], 6), ([100,7], 1), ([36,24], 12)])
 
 # --- Summary ---
 p = sum(results)

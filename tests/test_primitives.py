@@ -62,7 +62,7 @@ for a, b, exp in [(5, 5, 1), (5, 6, 0), (0, 0, 1)]:
     total += 1; passed += check(f"{a}=={b}", run([(CMPE, 0, 1, 2)], {0: a, 1: b}), exp)
 
 print("=== ROUND ===")
-for a, exp in [(3.7, 4), (3.2, 3), (-2.6, -3), (0.5, 1)]:
+for a, exp in [(3.7, 4), (3.2, 3), (-2.6, -3), (0.5, 0)]:
     total += 1; passed += check(f"round({a})", run([(ROUND, 0, 0, 2)], {0: a}), exp)
 
 print("=== RECIP ===")
