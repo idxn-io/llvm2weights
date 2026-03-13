@@ -34,7 +34,7 @@ We demonstrate a complete C$\to$\texttt{clang}$\to$LLVM IR$\to$transformer pipel
 
 The computational universality of transformer architectures is well established theoretically \cite{perez2019turing,wei2022statistically,giannou2023looped}.
 However, a gap remains between proving that transformers \emph{can} compute arbitrary functions and demonstrating a practical system that \emph{constructs} such transformers automatically.
-Existing work on transformer program execution has relied on training: given input-output pairs from a target program, gradient descent discovers weights that approximate the function \cite{percepta2025wasm,lindner2024tracr}.
+Existing work on transformer program execution has largely relied on training or restricted computational models: TRACR~\cite{lindner2023tracr} compiles RASP programs~\cite{weiss2021rasp} to transformer weights but is limited to the RASP model (sequence-to-sequence maps without general arithmetic).
 This approach inherits the usual limitations of learning---generalization uncertainty, training cost, and opacity of the resulting weights.
 
 We take a fundamentally different approach: \textbf{analytical compilation}.
@@ -75,14 +75,16 @@ The compiled models range from 3 layers (max of two integers) to 505 layers (GCD
 
 \paragraph{Theoretical universality.}
 P\'{e}rez et al.~\cite{perez2019turing} showed that transformers with hard attention are Turing complete.
-Giannou et al.~\cite{giannou2023looped} proved that looped transformers can simulate arbitrary circuits.
+Giannou et al.~\cite{giannou2023looped} demonstrated that looped transformers with specific weights can emulate a small instruction-set computer.
 Wei et al.~\cite{wei2022statistically} demonstrated that transformers can express any function given sufficient depth.
 These results establish possibility but do not provide constructive compilation procedures.
 
-\paragraph{Learned program execution.}
-Percepta~\cite{percepta2025wasm} trained transformers to execute WebAssembly programs, demonstrating that transformers can learn to follow instruction sequences.
-TRACR~\cite{lindner2024tracr} provided a compiler from RASP programs to transformer weights, but is limited to the RASP computational model (sequence-to-sequence maps without general arithmetic).
-Our work extends beyond both: we compile \emph{arbitrary integer C programs} through the standard LLVM IR representation, and we do so analytically rather than through training.
+\paragraph{Constructive approaches.}
+Weiss et al.~\cite{weiss2021rasp} introduced RASP, a programming language that models transformer computations as sequence-to-sequence operations.
+TRACR~\cite{lindner2023tracr} compiles RASP programs into standard transformer weights analytically, producing models with known structure for interpretability research.
+However, RASP lacks general arithmetic: it cannot express multiplication, division, or multi-step algorithms with accumulators.
+Zhai et al.~\cite{zhai2024compilers} proved that transformers can efficiently handle compilation tasks for a C-like language, establishing theoretical bounds on the required parameters, though they do not construct explicit weights.
+Our work provides the first \emph{end-to-end constructive compiler} from C through LLVM IR to executable transformer weights, supporting full integer arithmetic including division.
 
 \paragraph{Arithmetic in neural networks.}
 The Neural Arithmetic Logic Unit (NALU)~\cite{trask2018neural} introduced differentiable arithmetic modules but required training and did not achieve exact computation.
@@ -385,23 +387,28 @@ J.~P\'{e}rez, J.~Marinkovi\'{c}, and P.~Barcel\'{o}.
 
 \bibitem{wei2022statistically}
 C.~Wei, Y.~Chen, and T.~Ma.
-\newblock Statistically meaningful approximation: A case study on approximating Turing machines with transformers.
+\newblock Statistically meaningful approximation: a case study on approximating Turing machines with transformers.
 \newblock In \emph{NeurIPS}, 2022.
 
 \bibitem{giannou2023looped}
-A.~Giannou, S.~Rajput, J.~Sohn, K.~Lee, J.~D.~Lee, and D.~Papailiopoulos.
+A.~Giannou, S.~Rajput, J.-Y.~Sohn, K.~Lee, J.~D.~Lee, and D.~Papailiopoulos.
 \newblock Looped transformers as programmable computers.
 \newblock In \emph{ICML}, 2023.
 
-\bibitem{percepta2025wasm}
-Percepta Labs.
-\newblock Compiled transformers: WASM execution via trained neural networks.
-\newblock Technical report, 2025.
+\bibitem{weiss2021rasp}
+G.~Weiss, Y.~Goldberg, and E.~Yahav.
+\newblock Thinking like transformers.
+\newblock In \emph{ICML}, 2021.
 
-\bibitem{lindner2024tracr}
-D.~Lindner, J.~Kram\'{a}r, M.~Farquhar, M.~Rahtz, T.~McGrath, and V.~Mikulik.
-\newblock TRACR: Compiled transformers as a laboratory for interpretability.
+\bibitem{lindner2023tracr}
+D.~Lindner, J.~Kram\'{a}r, S.~Farquhar, M.~Rahtz, T.~McGrath, and V.~Mikulik.
+\newblock Tracr: Compiled transformers as a laboratory for interpretability.
 \newblock In \emph{NeurIPS}, 2023.
+
+\bibitem{zhai2024compilers}
+X.~Zhai, R.~Zhou, L.~Zhang, and S.~S.~Du.
+\newblock Transformers are efficient compilers, provably.
+\newblock \emph{arXiv preprint arXiv:2410.14706}, 2024.
 
 \bibitem{trask2018neural}
 A.~Trask, F.~Hill, S.~E.~Reed, J.~Rae, C.~Dyer, and P.~Blunsom.
