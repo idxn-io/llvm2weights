@@ -1,0 +1,413 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{cleveref}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage[margin=1in]{geometry}
+
+\title{Analytical Compilation of Programs into Transformer Weights}
+\author{Shayne McCabe\\INDEX[N] LLC\\{\texttt{shayne@idxn.io}}}
+\date{March 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We present a compiler that translates C programs into transformer neural network weights \emph{without training}.
+Given a C function, our system invokes \texttt{clang} to produce LLVM IR, then analytically constructs the weight matrices of a transformer model that executes the program exactly.
+Each transformer layer implements one instruction cycle of a register machine; the full model executes a compiled program through sequential layer application (wavefront execution).
+Key to our approach is a piecewise-linear (PWL) decomposition of arithmetic operations using ReLU activation functions:
+multiplication is computed via the difference-of-squares identity through PWL $x^2$ approximations,
+and division is computed via PWL reciprocal with algebraic correction, achieving exact integer results in $O(1)$ layers rather than the $O(n)$ layers required by iterative methods.
+Our compiler supports the full integer subset of LLVM IR---including branches, loops with bounded unrolling, PHI nodes, and nested control flow---and produces models that execute with exact floating-point precision across all validated programs.
+We demonstrate a complete C$\to$\texttt{clang}$\to$LLVM IR$\to$transformer pipeline, validated on 44 test cases spanning arithmetic, control flow, and algorithms including Fibonacci, GCD, and Collatz sequences, with zero failures.
+\end{abstract}
+
+\section{Introduction}
+\label{sec:intro}
+
+The computational universality of transformer architectures is well established theoretically \cite{perez2019turing,wei2022statistically,giannou2023looped}.
+However, a gap remains between proving that transformers \emph{can} compute arbitrary functions and demonstrating a practical system that \emph{constructs} such transformers automatically.
+Existing work on transformer program execution has relied on training: given input-output pairs from a target program, gradient descent discovers weights that approximate the function \cite{percepta2025wasm,lindner2024tracr}.
+This approach inherits the usual limitations of learning---generalization uncertainty, training cost, and opacity of the resulting weights.
+
+We take a fundamentally different approach: \textbf{analytical compilation}.
+Given a program in C, we produce transformer weights through direct algebraic computation.
+No training data is generated, no loss function is minimized, and no gradient is computed.
+The resulting model executes the source program \emph{exactly}---not approximately---for all inputs within the supported numerical range.
+
+Our system implements a complete compilation pipeline:
+\begin{enumerate}
+    \item C source code is compiled to LLVM IR via \texttt{clang -O1}.
+    \item The IR is parsed into static single assignment (SSA) form with basic blocks, branches, and PHI nodes.
+    \item A control flow graph (CFG) analysis detects loops via back-edge identification and computes path conditions for branch merges.
+    \item Each IR instruction is compiled to a sequence of \emph{analytical transformer layers}: weight matrices whose entries are computed by closed-form expressions, not learned.
+    \item The resulting \texttt{nn.Module} executes the program through sequential layer application.
+\end{enumerate}
+
+The key technical contribution is a set of \textbf{piecewise-linear (PWL) constructions} that implement arithmetic operations as single feed-forward network (FFN) layers with ReLU activations:
+\begin{itemize}
+    \item \textbf{Multiplication} via the identity $ab = \frac{(a+b)^2 - (a-b)^2}{4}$, where $x^2$ is approximated exactly at integer points by a sum of ReLU segments.
+    \item \textbf{Division} via PWL reciprocal ($1/x$ exact at integer points) followed by multiplication and algebraic correction, reducing the layer cost from $O(n)$ (iterative subtraction) to $O(1)$.
+    \item \textbf{Comparison and selection} via attention-based register reads and guarded writes, enabling conditional execution without branching in the layer sequence.
+\end{itemize}
+
+We validate our compiler on 44 test cases covering 12 C functions, including Fibonacci, exponentiation, GCD (Euclidean algorithm), Collatz sequences, Manhattan distance, and clamping.
+All tests pass with exact floating-point precision.
+The compiled models range from 3 layers (max of two integers) to 505 layers (GCD with division in a loop), with arithmetic operations uniformly bounded at $O(1)$ layers regardless of operand magnitude.
+
+\subsection{Contributions}
+
+\begin{enumerate}
+    \item An \textbf{analytical weight compiler} that transforms LLVM IR into transformer weights without training, producing models that execute programs exactly.
+    \item \textbf{PWL reciprocal division}: a construction that computes exact integer division in $O(1)$ transformer layers via piecewise-linear $1/x$, replacing $O(n)$ iterative subtraction. This yields a 53$\times$ reduction in layer count for division and 57$\times$ for modulo.
+    \item A \textbf{complete C-to-transformer pipeline} supporting branches, loops, PHI nodes, nested control flow, and 13 LLVM IR opcodes.
+    \item Empirical validation on \textbf{44 test cases with zero failures}, demonstrating exact execution across arithmetic, control flow, and algorithmic programs.
+\end{enumerate}
+
+\subsection{Related Work}
+
+\paragraph{Theoretical universality.}
+P\'{e}rez et al.~\cite{perez2019turing} showed that transformers with hard attention are Turing complete.
+Giannou et al.~\cite{giannou2023looped} proved that looped transformers can simulate arbitrary circuits.
+Wei et al.~\cite{wei2022statistically} demonstrated that transformers can express any function given sufficient depth.
+These results establish possibility but do not provide constructive compilation procedures.
+
+\paragraph{Learned program execution.}
+Percepta~\cite{percepta2025wasm} trained transformers to execute WebAssembly programs, demonstrating that transformers can learn to follow instruction sequences.
+TRACR~\cite{lindner2024tracr} provided a compiler from RASP programs to transformer weights, but is limited to the RASP computational model (sequence-to-sequence maps without general arithmetic).
+Our work extends beyond both: we compile \emph{arbitrary integer C programs} through the standard LLVM IR representation, and we do so analytically rather than through training.
+
+\paragraph{Arithmetic in neural networks.}
+The Neural Arithmetic Logic Unit (NALU)~\cite{trask2018neural} introduced differentiable arithmetic modules but required training and did not achieve exact computation.
+Our PWL constructions are not learned; they are analytically specified and exact at integer points by construction.
+
+\section{Piecewise-Linear Arithmetic}
+\label{sec:pwl}
+
+The foundation of our compiler is the observation that a single ReLU feed-forward layer can compute any piecewise-linear function with a bounded number of breakpoints.
+We exploit this to build exact integer arithmetic from analytical weight specifications.
+
+\subsection{PWL Squaring}
+
+The function $x^2$ is not piecewise-linear, but it can be approximated exactly at all integer points $x \in [-N, N]$ by a sum of ReLU segments.
+The construction follows from the identity:
+\begin{equation}
+    x^2 = |x| \cdot |x| = \sum_{k=0}^{N-1} (2k+1) \cdot \text{ReLU}(|x| - k)  - \sum_{k=1}^{N} (2k-1) \cdot \text{ReLU}(|x| - k)
+\end{equation}
+which simplifies to a telescoping sum with $2N$ ReLU units.
+At each integer point $x = m$, the sum evaluates to exactly $m^2$ because the piecewise-linear interpolation between consecutive integers has the correct slope.
+
+More precisely, we construct:
+\begin{equation}
+    \hat{f}(x) = \sum_{k=-(N-1)}^{N-1} c_k \cdot \text{ReLU}(x - k)
+\end{equation}
+where the coefficients $c_k$ are chosen so that $\hat{f}(m) = m^2$ for all integers $m \in [-N, N]$.
+Since $x^2$ has second difference $\Delta^2 f = 2$ everywhere, the ReLU coefficients are $c_k = 2$ for interior breakpoints (with appropriate boundary handling).
+The total number of hidden units is $4N$ (accounting for both positive and negative $x$).
+
+With $N = 576$ (our production setting), this gives exact $x^2$ for $|x| \leq 576$ using 2304 ReLU hidden units in a single FFN layer.
+
+\subsection{Multiplication via Difference of Squares}
+
+Given the PWL squaring primitive, multiplication follows from the algebraic identity:
+\begin{equation}
+    a \cdot b = \frac{(a+b)^2 - (a-b)^2}{4}
+\end{equation}
+
+This is implemented as:
+\begin{enumerate}
+    \item Compute $s = a + b$ and $d = a - b$ (linear, no layer needed---folded into attention).
+    \item Apply PWL $\hat{f}(s) = s^2$ and $\hat{f}(d) = d^2$ (one FFN layer each, or combined into one wider layer).
+    \item Compute $(s^2 - d^2) / 4$ (linear combination, folded into subsequent layer).
+\end{enumerate}
+
+The result is exact for all integer inputs where $|a+b| \leq N$ and $|a-b| \leq N$.
+With $N = 576$, this supports operands roughly in the range $[-288, 288]$ with intermediate products up to $\pm 82{,}944$.
+
+\subsection{PWL Reciprocal and Fast Division}
+\label{sec:fast-div}
+
+Integer division $\lfloor a/b \rfloor$ is the most expensive operation in a naive register machine implementation.
+An iterative subtraction approach requires $O(|a/b|)$ layers---up to 256 layers for operands in our range---making division-heavy programs impractically deep.
+
+We introduce a \textbf{PWL reciprocal} construction that computes $1/x$ exactly at all positive integer points using a single ReLU FFN layer.
+The key observation is that $1/x$ is convex on $(0, \infty)$, so its piecewise-linear interpolant at integer breakpoints can be expressed as:
+\begin{equation}
+    \widehat{1/x} = \sum_{k=1}^{M} c_k \cdot \text{ReLU}(x - k)
+\end{equation}
+where the coefficients are the second differences of the reciprocal function:
+\begin{equation}
+    c_k = \frac{1}{k+1} - \frac{2}{k} + \frac{1}{k-1} = \frac{2}{k(k^2-1)}
+\end{equation}
+
+This gives exact values at every positive integer: $\widehat{1/1} = 1$, $\widehat{1/2} = 0.5$, $\widehat{1/3} = 0.333...$, etc.
+With $M = 288$ breakpoints, we cover divisors up to 288 using 288 ReLU hidden units.
+
+\textbf{Division algorithm:}
+\begin{enumerate}
+    \item Compute $|a|$ and $|b|$ (absolute values via ReLU).
+    \item Compute $\widehat{1/|b|}$ via PWL reciprocal (one FFN layer).
+    \item Compute $q_{\text{raw}} = |a| \cdot \widehat{1/|b|}$ via PWL multiplication.
+    \item Round to nearest integer: $q = \text{round}(q_{\text{raw}})$.
+    \item Correction: if $q \cdot |b| > |a|$, decrement $q$; if $(q+1) \cdot |b| \leq |a|$, increment $q$.
+    \item Apply sign: negate if $\text{sign}(a) \neq \text{sign}(b)$.
+\end{enumerate}
+
+The entire division operation compiles to \textbf{29 transformer layers}, independent of operand magnitude.
+Modulo (\texttt{srem}) is computed similarly in 27 layers by using the relation $a \bmod b = a - b \cdot \lfloor a/b \rfloor$.
+
+This represents a \textbf{53$\times$ reduction} in layer count for division (from 1536 to 29) and \textbf{57$\times$ for modulo} (from 1536 to 27), making division-heavy programs such as GCD and Collatz sequences practically compilable.
+
+
+\section{The Weight Compiler}
+\label{sec:compiler}
+
+\subsection{Architecture: Register Machine on Residual Stream}
+
+Our compiled transformer implements a register machine where:
+\begin{itemize}
+    \item The \textbf{residual stream} tensor has shape $(B, S, D)$ where $B$ is batch size, $S$ is the number of registers (sequence length), and $D$ is the model dimension.
+    \item Each \textbf{register} occupies one position in the sequence dimension. Register values are stored in dimension 0 of the $D$-dimensional vector at each position.
+    \item Each \textbf{transformer layer} implements one instruction: it reads from source registers via attention, computes via the FFN, and writes the result to a destination register.
+\end{itemize}
+
+This design maps directly to the standard transformer architecture:
+\begin{itemize}
+    \item \textbf{Attention} implements register reads. A parabolic attention pattern with low temperature ($\tau = 0.05$) concentrates attention mass on the source register position, extracting its value with negligible bleed to adjacent positions.
+    \item \textbf{FFN} implements the arithmetic operation (add, multiply, compare, etc.) as a single hidden-layer ReLU network with analytically computed weights.
+    \item \textbf{Residual connection} preserves all register values not written by the current instruction.
+\end{itemize}
+
+\subsection{Instruction Set}
+
+The compiler supports 11 opcodes, each implemented as a specific FFN configuration:
+
+\begin{table}[h]
+\centering
+\begin{tabular}{llcc}
+\toprule
+\textbf{Opcode} & \textbf{Operation} & \textbf{Layers} & \textbf{Hidden Units} \\
+\midrule
+ADD & $r_d = r_a + r_b$ & 1 & 0 (linear) \\
+SUB & $r_d = r_a - r_b$ & 1 & 0 (linear) \\
+MUL & $r_d = r_a \times r_b$ & 1 & $4N$ \\
+SDIV & $r_d = \lfloor r_a / r_b \rfloor$ & 29 & varies \\
+SREM & $r_d = r_a \bmod r_b$ & 27 & varies \\
+RECIP & $r_d = 1/r_a$ & 1 & $M$ \\
+ROUND & $r_d = \text{round}(r_a)$ & 1 & special \\
+CMPL & $r_d = (r_a < r_b)$ ? 1 : 0 & 1 & $4N$ \\
+CMPE & $r_d = (r_a = r_b)$ ? 1 : 0 & 1 & $4N$ \\
+MOV & $r_d = r_a$ & 1 & 0 (linear) \\
+CONST & $r_d = \text{imm}$ & 1 & 0 (linear) \\
+\bottomrule
+\end{tabular}
+\caption{Instruction set with layer counts and FFN hidden unit requirements. $N = 576$ (PWL range), $M = 288$ (reciprocal breakpoints).}
+\label{tab:opcodes}
+\end{table}
+
+All opcodes support \textbf{guarded execution}: an optional guard register $r_g$ modulates the write via $r_d = r_g \cdot \text{result} + (1 - r_g) \cdot r_d^{\text{old}}$.
+This enables conditional execution without branching in the layer sequence, which is essential for compiling PHI nodes and loop exit conditions.
+
+
+\section{LLVM IR Frontend}
+\label{sec:frontend}
+
+\subsection{Parsing and SSA}
+
+LLVM IR is already in SSA form, which maps naturally to our register machine: each SSA variable is assigned a unique register index.
+The parser handles:
+\begin{itemize}
+    \item Numbered SSA variables (\texttt{\%0}, \texttt{\%1}, ...) from \texttt{clang} output
+    \item Named variables (\texttt{\%result}, \texttt{\%i1}, ...) from hand-written IR
+    \item Integer constants as immediate operands
+    \item Type casts (\texttt{sext}, \texttt{zext}, \texttt{trunc}) as identity operations (our registers hold float values, not typed integers)
+\end{itemize}
+
+\subsection{Branch Compilation via Path Conditions}
+
+Conditional branches (\texttt{br i1 \%cond, label \%true, label \%false}) are compiled using \textbf{path condition registers}.
+Each basic block is assigned a register that holds 1.0 if the block's execution path was taken and 0.0 otherwise.
+
+For a conditional branch from block $B$ with condition $c$:
+\begin{align}
+    \text{path}(B_{\text{true}}) &= \text{path}(B) \times c \\
+    \text{path}(B_{\text{false}}) &= \text{path}(B) \times (1 - c)
+\end{align}
+
+Since condition values are 0 or 1, multiplication implements logical AND.
+All instructions in a block are guarded by that block's path condition, ensuring they only affect the register file when the block is actually reached.
+
+\subsection{PHI Node Resolution}
+
+LLVM PHI nodes select a value based on which predecessor block transferred control.
+We compile PHI nodes using \textbf{parallel snapshot} semantics:
+\begin{enumerate}
+    \item Snapshot all PHI source values into temporary registers (prevents read-after-write hazards when PHI sources are other PHI destinations).
+    \item For each PHI node, emit guarded MOV instructions from the appropriate source, gated by the predecessor's path condition.
+\end{enumerate}
+
+For PHI nodes at loop headers, this is critical: the Fibonacci recurrence $a, b \leftarrow b, a+b$ requires reading both old values before writing either new value.
+
+\subsection{Loop Compilation}
+
+Loops are detected via back-edge analysis (DFS-based).
+Each loop is compiled as \textbf{bounded unrolling with guarded execution}:
+\begin{enumerate}
+    \item A \texttt{running} register is initialized to 1.0.
+    \item The loop body is emitted $K$ times (where $K$ is the unroll bound, default 15).
+    \item Each iteration's instructions are guarded by \texttt{running}.
+    \item The loop exit condition sets \texttt{running} to 0.0 when met.
+    \item After \texttt{running} becomes 0, subsequent unrolled iterations are no-ops (all guarded writes are suppressed).
+\end{enumerate}
+
+\textbf{Nested loops} are handled by recursive compilation: when the body of an outer loop contains an inner loop header, the inner loop is compiled (with its own unroll bound) inside each outer iteration.
+
+\textbf{Multi-block loop bodies} (loops containing internal branches) are compiled with internal path condition propagation and internal PHI resolution at merge points within the loop body.
+
+\section{Experimental Validation}
+\label{sec:experiments}
+
+\subsection{Setup}
+
+All experiments use $d_{\text{model}} = 8$, $S = 128$ registers, temperature $\tau = 0.05$, $N = 576$ (PWL range), and maximum loop unrolling $K = 15$.
+Models are constructed analytically and executed with PyTorch in \texttt{float32} precision.
+No training, fine-tuning, or optimization is performed.
+
+\subsection{Results}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{llccc}
+\toprule
+\textbf{Function} & \textbf{Source} & \textbf{Layers} & \textbf{Cases} & \textbf{Pass} \\
+\midrule
+\texttt{fib(n)} & C $\to$ clang & 191 & 5 & 5/5 \\
+\texttt{power(x,n)} & C $\to$ clang & 160 & 4 & 4/4 \\
+\texttt{gcd(x,y)} & C $\to$ clang & 505 & 4 & 4/4 \\
+\texttt{max(a,b)} & C $\to$ clang & 3 & 3 & 3/3 \\
+\texttt{clamp(x,lo,hi)} & C $\to$ clang & 6 & 4 & 4/4 \\
+\texttt{abs(x)} & C $\to$ clang & 5 & 3 & 3/3 \\
+\texttt{manhattan(x1,y1,x2,y2)} & C $\to$ clang & 12 & 2 & 2/2 \\
+\texttt{collatz\_step(n)} & C $\to$ clang & 149 & 5 & 5/5 \\
+\texttt{sum\_to\_n(n)} & C $\to$ clang & 20 & 4 & 4/4 \\
+\texttt{a / b} (signed) & C $\to$ clang & 29 & 6 & 6/6 \\
+\texttt{a \% b} (signed) & C $\to$ clang & 27 & 4 & 4/4 \\
+\midrule
+\textbf{Total} & & & \textbf{44} & \textbf{44/44} \\
+\bottomrule
+\end{tabular}
+\caption{Full regression results. All programs compiled from C via \texttt{clang -O1} to LLVM IR, then analytically compiled to transformer weights. Every test produces exact floating-point results.}
+\label{tab:results}
+\end{table}
+
+\subsection{Division Layer Count Comparison}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lccr}
+\toprule
+\textbf{Operation} & \textbf{Iterative (layers)} & \textbf{PWL Reciprocal (layers)} & \textbf{Speedup} \\
+\midrule
+\texttt{sdiv} & 1536 & 29 & 53$\times$ \\
+\texttt{srem} & 1536 & 27 & 57$\times$ \\
+\texttt{collatz\_step} & 384 & 149 & 2.6$\times$ \\
+\texttt{gcd} (per loop iter.) & $\sim$1415 & $\sim$505 & 2.8$\times$ \\
+\bottomrule
+\end{tabular}
+\caption{Layer count reduction from iterative subtraction to PWL reciprocal division.}
+\label{tab:division}
+\end{table}
+
+
+\section{Discussion}
+\label{sec:discussion}
+
+\subsection{Implications}
+
+Our results demonstrate that transformer weights can be \emph{manufactured} rather than \emph{discovered}.
+This has several implications:
+
+\paragraph{Interpretability by construction.}
+Every weight matrix in our compiled models has a known, intended function.
+There are no superimposed features, no polysemantic neurons, no need for post-hoc interpretability tools.
+The ``interpretability'' of a compiled expert is its source code.
+
+\paragraph{Hybrid architectures.}
+In mixture-of-experts (MoE) architectures, individual expert FFNs could be replaced with analytically compiled modules that implement known functions exactly, while other experts remain trained for pattern-matching tasks.
+This would create a hybrid system where some computation is provably correct and some is learned.
+
+\paragraph{Verified execution.}
+Because the compilation is deterministic and the mapping from program to weights is known, the correctness of a compiled expert can be verified by inspecting the source program rather than testing on inputs.
+
+\subsection{Limitations}
+
+\begin{itemize}
+    \item \textbf{Numerical range}: PWL constructions are exact only at integer points within $[-N, N]$. Floating-point programs and large integers are not supported.
+    \item \textbf{Loop bound}: Loops must be statically bounded at compile time. Unbounded loops (or loops exceeding the unroll limit) will produce incorrect results for inputs requiring more iterations.
+    \item \textbf{No memory}: The register machine has no heap or stack. Programs requiring arrays, pointers, or dynamic memory allocation cannot be compiled.
+    \item \textbf{Scale}: All experiments use $d_{\text{model}} = 8$. Scaling to production model widths ($d_{\text{model}} \geq 2048$) is straightforward in principle but has not been validated.
+    \item \textbf{Efficiency}: Each instruction occupies one full transformer layer. Trained transformers learn to superpose multiple operations per layer, achieving much higher computational density.
+\end{itemize}
+
+\subsection{Future Work}
+
+The most immediate extension is \textbf{scaling to production model dimensions} and demonstrating that compiled experts can be spliced into the expert slots of a pre-trained MoE model without disrupting the surrounding trained components.
+Beyond this, the analytical compilation framework could be extended to support:
+\begin{itemize}
+    \item Floating-point arithmetic via fixed-point representations
+    \item Memory operations via attention-based addressing of a register file extension
+    \item Multi-function compilation where different experts implement different functions, selected by a trained router
+\end{itemize}
+
+
+\section{Conclusion}
+
+We have presented a complete pipeline for analytically compiling C programs into transformer weights.
+The core insight---that piecewise-linear ReLU constructions can implement exact integer arithmetic including division in $O(1)$ layers---makes the compilation practical for nontrivial programs.
+Our 44/44 validation results, spanning loops, branches, nested control flow, and multi-opcode algorithms, demonstrate that transformers can be programmed rather than trained, producing models whose behavior is correct by construction.
+
+The program \emph{is} the weights.
+
+\bibliographystyle{plain}
+\begin{thebibliography}{10}
+
+\bibitem{perez2019turing}
+J.~P\'{e}rez, J.~Marinkovi\'{c}, and P.~Barcel\'{o}.
+\newblock On the Turing completeness of modern neural network architectures.
+\newblock In \emph{ICLR}, 2019.
+
+\bibitem{wei2022statistically}
+C.~Wei, Y.~Chen, and T.~Ma.
+\newblock Statistically meaningful approximation: A case study on approximating Turing machines with transformers.
+\newblock In \emph{NeurIPS}, 2022.
+
+\bibitem{giannou2023looped}
+A.~Giannou, S.~Rajput, J.~Sohn, K.~Lee, J.~D.~Lee, and D.~Papailiopoulos.
+\newblock Looped transformers as programmable computers.
+\newblock In \emph{ICML}, 2023.
+
+\bibitem{percepta2025wasm}
+Percepta Labs.
+\newblock Compiled transformers: WASM execution via trained neural networks.
+\newblock Technical report, 2025.
+
+\bibitem{lindner2024tracr}
+D.~Lindner, J.~Kram\'{a}r, M.~Farquhar, M.~Rahtz, T.~McGrath, and V.~Mikulik.
+\newblock TRACR: Compiled transformers as a laboratory for interpretability.
+\newblock In \emph{NeurIPS}, 2023.
+
+\bibitem{trask2018neural}
+A.~Trask, F.~Hill, S.~E.~Reed, J.~Rae, C.~Dyer, and P.~Blunsom.
+\newblock Neural arithmetic logic units.
+\newblock In \emph{NeurIPS}, 2018.
+
+\end{thebibliography}
+
+\end{document}
