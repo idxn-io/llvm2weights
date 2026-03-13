@@ -75,7 +75,7 @@ test("srem", "int my_rem(int a, int b) { return a % b; }", "my_rem",
 test("collatz_step", """
 int collatz_step(int n) {
     if (n%2==0) return n/2; else return 3*n+1;
-}""", "collatz_step", [([2], 1), ([3], 10), ([4], 2), ([7], 22), ([16], 8)])
+}""", "collatz_step", [([2], 1), ([3], 10), ([4], 2), ([7], 22), ([16], 8), ([32], 16), ([64], 32)])
 
 # --- Loops with division (known precision issue with multi-iteration srem) ---
 

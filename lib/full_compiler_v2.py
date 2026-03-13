@@ -417,40 +417,12 @@ class FullCompilerV2:
             rd = self.alloc_reg(dst)
             # Check if one operand is constant 1 (extract LSB = x mod 2)
             if op_b == '1' or op_a == '1':
-                # x & 1 = abs(x) mod 2, implemented via iterative subtraction
+                # x & 1 = x mod 2 via fast srem (RECIP+ROUND, exact)
                 var_op = op_a if op_b == '1' else op_b
                 ra = self.resolve(var_op)
-                # Get abs value
-                zero = self.alloc_reg(f'_z_and_{dst}')
-                one_r = self.alloc_reg(f'_1_and_{dst}')
-                two = self.alloc_reg(f'_2_and_{dst}')
-                is_neg = self.alloc_reg(f'_neg_and_{dst}')
-                abs_x = self.alloc_reg(f'_abs_and_{dst}')
-                neg_x = self.alloc_reg(f'_negx_and_{dst}')
-                self.emit(CONST, 0, 0, zero, 0.0)
-                self.emit(CONST, 0, 0, one_r, 1.0)
-                self.emit(CONST, 0, 0, two, 2.0)
-                self.emit(CMPL, ra, zero, is_neg)
-                self.emit(MOV, ra, 0, abs_x)
-                self.emit(SUB, zero, ra, neg_x)
-                self.emit(MOV, neg_x, 0, abs_x, 0, is_neg)
-                # rem = abs_x, subtract 2 while rem >= 2
-                rem = self.alloc_reg(f'_rem_and_{dst}')
-                sg = self.alloc_reg(f'_sg_and_{dst}')
-                self.emit(MOV, abs_x, 0, rem)
-                self.emit(CONST, 0, 0, sg, 1.0)
-                cant = self.alloc_reg(f'_c_and_{dst}')
-                nc = self.alloc_reg(f'_nc_and_{dst}')
-                cs = self.alloc_reg(f'_cs_and_{dst}')
-                nr = self.alloc_reg(f'_nr_and_{dst}')
-                for i in range(17):  # covers up to 34
-                    self.emit(CMPL, rem, two, cant)  # rem < 2?
-                    self.emit(SUB, one_r, cant, nc)
-                    self.emit(MUL, sg, nc, cs)
-                    self.emit(SUB, rem, two, nr)
-                    self.emit(MOV, nr, 0, rem, 0, cs)
-                    self.emit(MOV, cs, 0, sg)
-                self.emit(MOV, rem, 0, rd)
+                two_reg = self.alloc_reg(f'_2_srem_{dst}')
+                self.emit(CONST, 0, 0, two_reg, 2.0)
+                self.emit_fast_srem(ra, two_reg, rd, dst)
                 return True
             else:
                 # Both variable: if both {0,1}, multiply works
