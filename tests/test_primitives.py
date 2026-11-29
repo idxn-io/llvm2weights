@@ -3,6 +3,8 @@
 Validates: compiled_primitives.py + weight_compiler_v2.py
 Each opcode is W1/b1/W2/b2 → matmul + ReLU + matmul. No Python control flow.
 """
+import os, sys
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "lib")))
 import sys, torch
 sys.path.insert(0, '/workspace/autoresearch/lib')
 from weight_compiler_v2 import compile_program, make_registers, \

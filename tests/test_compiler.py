@@ -6,6 +6,8 @@ Each test: C source → clang -O1 → LLVM IR → analytical weights → exact e
 Note: GCD (srem-in-loop) has known precision drift with real FFN ROUND/RECIP
 when multiple loop iterations compound. Tracked separately.
 """
+import os, sys
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "lib")))
 import sys, time, torch
 sys.path.insert(0, '/workspace/autoresearch/lib')
 from full_compiler_v2 import FullCompilerV2

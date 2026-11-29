@@ -13,6 +13,49 @@ New features over v1:
 import re
 import sys
 import subprocess
+
+
+def _canonicalize_modern_clang_ir(ir: str) -> str:
+    """Lower Clang 16+ scalar intrinsics (@llvm.smax/smin/abs.i32) back to icmp+select."""
+    out = []
+    idx = 0
+    for line in ir.splitlines():
+        s = line.strip()
+        m = re.match(r"^(%\w+)\s*=\s*(?:tail\s+)?call\s+[^@]*@llvm\.(smax|smin)\.i32\(i32\s+([^,]+),\s*i32\s+([^)]+)\)", s)
+        if m:
+            dst, kind, a, b = m.group(1), m.group(2), m.group(3).strip(), m.group(4).strip()
+            pred = "sgt" if kind == "smax" else "slt"
+            c = f"%__canon_cmp_{idx}"
+            idx += 1
+            out.append(f"  {c} = icmp {pred} i32 {a}, {b}")
+            out.append(f"  {dst} = select i1 {c}, i32 {a}, i32 {b}")
+            continue
+        m_abs = re.match(r"^(%\w+)\s*=\s*(?:tail\s+)?call\s+[^@]*@llvm\.abs\.i32\(i32\s+([^,]+),\s*i1\s+[^)]+\)", s)
+        if m_abs:
+            dst, a = m_abs.group(1), m_abs.group(2).strip()
+            c = f"%__canon_cmp_{idx}"
+            n = f"%__canon_neg_{idx}"
+            idx += 1
+            out.append(f"  {c} = icmp slt i32 {a}, 0")
+            out.append(f"  {n} = sub i32 0, {a}")
+            out.append(f"  {dst} = select i1 {c}, i32 {n}, i32 {a}")
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+def _find_clang() -> str:
+    import glob, shutil
+    env_c = os.environ.get("CLANG")
+    if env_c and shutil.which(env_c):
+        return env_c
+    for cand in ("clang-14", "clang", "clang-19", "clang-18", "clang-17", "clang-16", "clang-15"):
+        if shutil.which(cand):
+            return cand
+    for cand in sorted(glob.glob("/usr/lib/llvm-*/bin/clang"), reverse=True):
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return "clang"
+
 import tempfile
 import os
 import torch
@@ -959,7 +1002,7 @@ class FullCompilerV2:
         ll_file = c_file.replace('.c', '.ll')
         try:
             subprocess.run(
-                ['clang-14', '-O1', '-emit-llvm', '-S', '-o', ll_file, c_file],
+                [_find_clang(), '-O1', '-emit-llvm', '-S', '-o', ll_file, c_file],
                 check=True, capture_output=True
             )
             with open(ll_file) as f:
@@ -977,7 +1020,7 @@ class FullCompilerV2:
                             break
                 if func_lines:
                     ir = '\n'.join(func_lines)
-            return self.compile(ir)
+            return self.compile(_canonicalize_modern_clang_ir(ir))
         finally:
             os.unlink(c_file)
             if os.path.exists(ll_file):
