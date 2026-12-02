@@ -25,8 +25,8 @@ Each transformer layer implements one instruction cycle of a register machine; t
 Key to our approach is a piecewise-linear (PWL) decomposition of arithmetic operations using ReLU activation functions:
 multiplication is computed via the difference-of-squares identity through PWL $x^2$ approximations,
 and division is computed via PWL reciprocal with algebraic correction, achieving exact integer results in $O(1)$ layers rather than the $O(n)$ layers required by iterative methods.
-Our compiler supports the full integer subset of LLVM IR---including branches, loops with bounded unrolling, PHI nodes, and nested control flow---and produces models that execute with exact floating-point precision across all validated programs.
-We demonstrate a complete C$\to$\texttt{clang}$\to$LLVM IR$\to$transformer pipeline, validated on 44 test cases spanning arithmetic, control flow, and algorithms including Fibonacci, GCD, and Collatz sequences, with zero failures.
+Our compiler supports the scalar integer control-flow subset of LLVM IR---including 13 core arithmetic, comparison, bitwise, and shift opcodes, type casts, scalar intrinsics, branches, bounded loops, PHI nodes, and nested control flow (excluding pointers and memory)---and lowers them onto 12 register-machine VM opcodes (11 analytical ReLU FFN opcodes plus \texttt{NOP}).
+We demonstrate a complete C$\to$\texttt{clang}$\to$LLVM IR$\to$transformer pipeline, validated on 82 tests with zero failures: 37 isolated primitive-weight tests covering all 11 active VM opcodes and 45 end-to-end C-to-transformer test cases across 11 C functions spanning arithmetic, control flow, and algorithms including Fibonacci, exponentiation, GCD, and Collatz sequences.
 \end{abstract}
 
 \section{Introduction}
@@ -58,17 +58,17 @@ The key technical contribution is a set of \textbf{piecewise-linear (PWL) constr
     \item \textbf{Comparison and selection} via attention-based register reads and guarded writes, enabling conditional execution without branching in the layer sequence.
 \end{itemize}
 
-We validate our compiler on 44 test cases covering 12 C functions, including Fibonacci, exponentiation, GCD (Euclidean algorithm), Collatz sequences, Manhattan distance, and clamping.
-All tests pass with exact floating-point precision.
-The compiled models range from 3 layers (max of two integers) to 505 layers (GCD with division in a loop), with arithmetic operations uniformly bounded at $O(1)$ layers regardless of operand magnitude.
+We validate our compiler on 82 tests with zero failures: 37 isolated FFN-primitive tests covering all 11 active VM opcodes, and 45 end-to-end C-to-transformer test cases covering 11 C functions, including Fibonacci, exponentiation, GCD (Euclidean algorithm), Collatz steps, Manhattan distance, clamping, and signed division/remainder.
+All tests execute in \texttt{float32} PyTorch weight matrices and pass with exact integer results.
+The compiled end-to-end models range from 3 layers (max of two integers) to 520 layers (GCD with 15-iteration unrolled remainder loop), with division and remainder uniformly bounded at $O(1)$ layers regardless of operand magnitude.
 
 \subsection{Contributions}
 
 \begin{enumerate}
-    \item An \textbf{analytical weight compiler} that transforms LLVM IR into transformer weights without training, producing models that execute programs exactly.
-    \item \textbf{PWL reciprocal division}: a construction that computes exact integer division in $O(1)$ transformer layers via piecewise-linear $1/x$, replacing $O(n)$ iterative subtraction. This yields a 53$\times$ reduction in layer count for division and 57$\times$ for modulo.
-    \item A \textbf{complete C-to-transformer pipeline} supporting branches, loops, PHI nodes, nested control flow, and 13 LLVM IR opcodes.
-    \item Empirical validation on \textbf{44 test cases with zero failures}, demonstrating exact execution across arithmetic, control flow, and algorithmic programs.
+    \item An \textbf{analytical weight compiler} that transforms LLVM IR into transformer weights without training, lowering programs to 12 VM opcodes (11 analytical ReLU FFN opcodes plus \texttt{NOP}) that execute programs directly via \texttt{matmul} and \texttt{ReLU}.
+    \item \textbf{PWL reciprocal division}: a construction that computes exact integer division in $O(1)$ transformer layers via piecewise-linear $1/x$, replacing $O(n)$ iterative subtraction. Against our 256-iteration subtractive baseline, this yields a 62.5$\times$ reduction in layer count for \texttt{sdiv} (1,812 to 29 layers), 55.4$\times$ for \texttt{srem} (1,551 to 28 layers), and 44.9$\times$ for unrolled \texttt{gcd} (23,365 to 520 layers).
+    \item A \textbf{complete C-to-transformer pipeline} supporting the scalar integer control-flow subset of LLVM IR: 13 core IR opcodes (\texttt{add}, \texttt{sub}, \texttt{mul}, \texttt{sdiv}, \texttt{srem}, \texttt{icmp}, \texttt{select}, \texttt{and}, \texttt{or}, \texttt{xor}, \texttt{shl}, \texttt{lshr}, \texttt{ashr}), 3 casts (\texttt{sext}, \texttt{zext}, \texttt{trunc}), 3 scalar intrinsics (\texttt{abs}, \texttt{smax}, \texttt{smin}), branches, bounded loops, PHI nodes, and nested control flow.
+    \item Empirical validation on \textbf{82/82 passing tests} (37 isolated primitive tests + 45 end-to-end C test cases across 11 functions), demonstrating exact integer execution across arithmetic, control flow, and algorithmic programs.
 \end{enumerate}
 
 \subsection{Related Work}
@@ -84,7 +84,7 @@ Weiss et al.~\cite{weiss2021rasp} introduced RASP, a programming language that m
 TRACR~\cite{lindner2023tracr} compiles RASP programs into standard transformer weights analytically, producing models with known structure for interpretability research.
 However, RASP lacks general arithmetic: it cannot express multiplication, division, or multi-step algorithms with accumulators.
 Zhai et al.~\cite{zhai2024compilers} proved that transformers can efficiently handle compilation tasks for a C-like language, establishing theoretical bounds on the required parameters, though they do not construct explicit weights.
-Our work provides the first \emph{end-to-end constructive compiler} from C through LLVM IR to executable transformer weights, supporting full integer arithmetic including division.
+Our work provides an \emph{end-to-end constructive compiler} from freestanding C through LLVM IR to executable PyTorch transformer weights, supporting scalar integer arithmetic including $O(1)$-layer division and remainder.
 
 \paragraph{Arithmetic in neural networks.}
 The Neural Arithmetic Logic Unit (NALU)~\cite{trask2018neural} introduced differentiable arithmetic modules but required training and did not achieve exact computation.
@@ -114,7 +114,7 @@ where the coefficients $c_k$ are chosen so that $\hat{f}(m) = m^2$ for all integ
 Since $x^2$ has second difference $\Delta^2 f = 2$ everywhere, the ReLU coefficients are $c_k = 2$ for interior breakpoints (with appropriate boundary handling).
 The total number of hidden units is $4N$ (accounting for both positive and negative $x$).
 
-With $N = 576$ (our production setting), this gives exact $x^2$ for $|x| \leq 576$ using 2304 ReLU hidden units in a single FFN layer.
+With $N = 128$ (the default \texttt{PWL\_N} in \texttt{compiled\_primitives.py}; configurable per compile), this gives exact $x^2$ for $|x| \leq 128$ using $4N = 512$ ReLU hidden units in a single FFN layer.
 
 \subsection{Multiplication via Difference of Squares}
 
@@ -123,49 +123,40 @@ Given the PWL squaring primitive, multiplication follows from the algebraic iden
     a \cdot b = \frac{(a+b)^2 - (a-b)^2}{4}
 \end{equation}
 
-This is implemented as:
-\begin{enumerate}
-    \item Compute $s = a + b$ and $d = a - b$ (linear, no layer needed---folded into attention).
-    \item Apply PWL $\hat{f}(s) = s^2$ and $\hat{f}(d) = d^2$ (one FFN layer each, or combined into one wider layer).
-    \item Compute $(s^2 - d^2) / 4$ (linear combination, folded into subsequent layer).
-\end{enumerate}
-
+This is implemented in a single FFN layer (\texttt{CompiledMulFFN}) with $4N$ ReLU hidden units: $2N$ units compute $(a+b)^2/4$ and $2N$ units subtract $(a-b)^2/4$, folding the linear combinations $a \pm b$ into $W_1$ and the $\pm \frac{1}{4}$ scaling into $W_2$.
 The result is exact for all integer inputs where $|a+b| \leq N$ and $|a-b| \leq N$.
-With $N = 576$, this supports operands roughly in the range $[-288, 288]$ with intermediate products up to $\pm 82{,}944$.
+With the default $N = 128$, this supports operands up to $\pm 64$ (or asymmetric pairs with $|a \pm b| \leq 128$, e.g.\ $100 \times 0.1$) and products up to $\pm 4{,}096$; larger ranges scale linearly in hidden width ($4N$).
 
 \subsection{PWL Reciprocal and Fast Division}
 \label{sec:fast-div}
 
 Integer division $\lfloor a/b \rfloor$ is the most expensive operation in a naive register machine implementation.
-An iterative subtraction approach requires $O(|a/b|)$ layers---up to 256 layers for operands in our range---making division-heavy programs impractically deep.
+Our pre-PWL iterative subtraction baseline (\texttt{full\_compiler\_v2\_pre\_fast\_div.py}, 256 unrolled subtract-compare steps) requires $O(|a/b|)$ layers---1,812 layers for \texttt{sdiv} and 1,551 layers for \texttt{srem}---making division-heavy programs impractically deep.
 
-We introduce a \textbf{PWL reciprocal} construction that computes $1/x$ exactly at all positive integer points using a single ReLU FFN layer.
-The key observation is that $1/x$ is convex on $(0, \infty)$, so its piecewise-linear interpolant at integer breakpoints can be expressed as:
+We introduce a \textbf{PWL reciprocal} construction (\texttt{CompiledRecipFFN}) that computes $1/x$ exactly at all nonzero integer points $|x| \in [1, M]$ using a single ReLU FFN layer.
+The key observation is that $1/x$ is convex on $(0, \infty)$, so its piecewise-linear interpolant at integer breakpoints has exact slope changes given by second differences:
 \begin{equation}
-    \widehat{1/x} = \sum_{k=1}^{M} c_k \cdot \text{ReLU}(x - k)
+    \widehat{1/x} = 1 - \frac{1}{2}\text{ReLU}(x - 1) + \sum_{k=2}^{M} \Delta s_k \cdot \text{ReLU}(x - k), \qquad
+    \Delta s_k = \frac{1}{k+1} - \frac{2}{k} + \frac{1}{k-1} = \frac{2}{k(k^2-1)}
 \end{equation}
-where the coefficients are the second differences of the reciprocal function:
-\begin{equation}
-    c_k = \frac{1}{k+1} - \frac{2}{k} + \frac{1}{k-1} = \frac{2}{k(k^2-1)}
-\end{equation}
-
-This gives exact values at every positive integer: $\widehat{1/1} = 1$, $\widehat{1/2} = 0.5$, $\widehat{1/3} = 0.333...$, etc.
-With $M = 288$ breakpoints, we cover divisors up to 288 using 288 ReLU hidden units.
+for $x > 0$, mirrored symmetrically for $x < 0$ with 4 clamped step units supplying $\text{sign}(x)$.
+This gives exact values at every nonzero integer: $\widehat{1/1} = 1$, $\widehat{1/2} = 0.5$, $\widehat{1/3} = 0.333\ldots$, etc.
+With $M = 288$ breakpoints per sign, \texttt{CompiledRecipFFN} covers divisors $|b| \leq 288$ using $2M + 4 = 580$ ReLU hidden units.
 
 \textbf{Division algorithm:}
 \begin{enumerate}
-    \item Compute $|a|$ and $|b|$ (absolute values via ReLU).
+    \item Compute $|a|$ and $|b|$ and track input signs.
     \item Compute $\widehat{1/|b|}$ via PWL reciprocal (one FFN layer).
     \item Compute $q_{\text{raw}} = |a| \cdot \widehat{1/|b|}$ via PWL multiplication.
-    \item Round to nearest integer: $q = \text{round}(q_{\text{raw}})$.
+    \item Round to nearest integer via \texttt{CompiledRoundFFN} ($4N_r = 256$ ReLU hidden units for $N_r = 64$, slope $S = 200$): $q = \text{round}(q_{\text{raw}})$.
     \item Correction: if $q \cdot |b| > |a|$, decrement $q$; if $(q+1) \cdot |b| \leq |a|$, increment $q$.
     \item Apply sign: negate if $\text{sign}(a) \neq \text{sign}(b)$.
 \end{enumerate}
 
-The entire division operation compiles to \textbf{29 transformer layers}, independent of operand magnitude.
-Modulo (\texttt{srem}) is computed similarly in 27 layers by using the relation $a \bmod b = a - b \cdot \lfloor a/b \rfloor$.
+The entire signed division operation (\texttt{sdiv}) compiles to \textbf{29 transformer layers} (27 compute instructions plus 2 cached constant loads for $0$ and $1$ on first use), independent of operand magnitude.
+Signed remainder (\texttt{srem}) compiles to \textbf{28 transformer layers} (26 compute instructions plus 2 cached constants), computing $|a| - q \cdot |b|$ followed by an explicit \texttt{ROUND} snap to prevent floating-point drift across loop iterations, then restoring $\text{sign}(a)$.
 
-This represents a \textbf{53$\times$ reduction} in layer count for division (from 1536 to 29) and \textbf{57$\times$ for modulo} (from 1536 to 27), making division-heavy programs such as GCD and Collatz sequences practically compilable.
+Against the 256-step iterative subtraction baseline, this yields a \textbf{62.5$\times$ reduction} in layer count for \texttt{sdiv} (1,812 to 29 layers) and \textbf{55.4$\times$ for \texttt{srem}} (1,551 to 28 layers), making division-heavy programs such as GCD and Collatz steps practically compilable.
 
 
 \section{The Weight Compiler}
@@ -189,28 +180,31 @@ This design maps directly to the standard transformer architecture:
 
 \subsection{Instruction Set}
 
-The compiler supports 11 opcodes, each implemented as a specific FFN configuration:
+The register-machine backend (\texttt{weight\_compiler\_v2.py} and \texttt{compiled\_primitives.py}) defines \textbf{12 VM opcodes}: 11 active opcodes implemented as analytical \texttt{ReLU($x W_1^\top + b_1) W_2^\top + b_2$} FFN weight matrices, plus \texttt{NOP} (identity pass-through).
+Linear operations (\texttt{ADD}, \texttt{SUB}, \texttt{MOV}, \texttt{CONST}, \texttt{NEG}) use the 2-unit ReLU identity $x = \text{ReLU}(x) - \text{ReLU}(-x)$ so every active opcode shares the exact same matmul--ReLU--matmul FFN interface.
+Higher-level LLVM IR operations such as \texttt{sdiv} (29 layers) and \texttt{srem} (28 layers) are lowered by the frontend into sequences of these VM opcodes rather than separate primitive opcodes.
 
 \begin{table}[h]
 \centering
 \begin{tabular}{llcc}
 \toprule
-\textbf{Opcode} & \textbf{Operation} & \textbf{Layers} & \textbf{Hidden Units} \\
+\textbf{VM Opcode} & \textbf{Operation} & \textbf{Layers} & \textbf{FFN Hidden Units} \\
 \midrule
-ADD & $r_d = r_a + r_b$ & 1 & 0 (linear) \\
-SUB & $r_d = r_a - r_b$ & 1 & 0 (linear) \\
-MUL & $r_d = r_a \times r_b$ & 1 & $4N$ \\
-SDIV & $r_d = \lfloor r_a / r_b \rfloor$ & 29 & varies \\
-SREM & $r_d = r_a \bmod r_b$ & 27 & varies \\
-RECIP & $r_d = 1/r_a$ & 1 & $M$ \\
-ROUND & $r_d = \text{round}(r_a)$ & 1 & special \\
-CMPL & $r_d = (r_a < r_b)$ ? 1 : 0 & 1 & $4N$ \\
-CMPE & $r_d = (r_a = r_b)$ ? 1 : 0 & 1 & $4N$ \\
-MOV & $r_d = r_a$ & 1 & 0 (linear) \\
-CONST & $r_d = \text{imm}$ & 1 & 0 (linear) \\
+\texttt{ADD} & $r_d = r_a + r_b$ & 1 & 2 \\
+\texttt{SUB} & $r_d = r_a - r_b$ & 1 & 2 \\
+\texttt{MUL} & $r_d = r_a \times r_b$ & 1 & $4N = 512$ \\
+\texttt{MOV} & $r_d = r_a$ & 1 & 2 \\
+\texttt{CONST} & $r_d = \text{imm}$ & 1 & 2 \\
+\texttt{NEG} & $r_d = -r_a$ & 1 & 2 \\
+\texttt{ABS} & $r_d = |r_a|$ & 1 & 2 \\
+\texttt{CMPL} & $r_d = (r_a < r_b)\ ?\ 1 : 0$ & 1 & 2 \\
+\texttt{CMPE} & $r_d = (r_a = r_b)\ ?\ 1 : 0$ & 1 & 3 \\
+\texttt{RECIP} & $r_d = 1/r_a$ & 1 & $2M + 4 = 580$ \\
+\texttt{ROUND} & $r_d = \text{round}(r_a)$ & 1 & $4N_r = 256$ \\
+\texttt{NOP} & identity pass-through & 0 & 0 \\
 \bottomrule
 \end{tabular}
-\caption{Instruction set with layer counts and FFN hidden unit requirements. $N = 576$ (PWL range), $M = 288$ (reciprocal breakpoints).}
+\caption{Register-machine VM instruction set (12 opcodes: 11 active ReLU FFN primitives plus \texttt{NOP}) with exact default hidden-unit counts from \texttt{compiled\_primitives.py}: $N = 128$ (\texttt{PWL\_N}), $M = 288$ (reciprocal breakpoints per sign), $N_r = 64$ (rounding range). Composite IR ops \texttt{sdiv} and \texttt{srem} lower to 29 and 28 layers of these primitives respectively.}
 \label{tab:opcodes}
 \end{table}
 
@@ -278,11 +272,18 @@ Each loop is compiled as \textbf{bounded unrolling with guarded execution}:
 
 \subsection{Setup}
 
-All experiments use $d_{\text{model}} = 8$, $S = 128$ registers, temperature $\tau = 0.05$, $N = 576$ (PWL range), and maximum loop unrolling $K = 15$.
+All experiments use $d_{\text{model}} = 8$, $S = 128$ registers ($S = 16$ for isolated primitive tests), attention temperature $\tau = 0.05$, PWL parameters $N = 128$, $M = 288$, $N_r = 64$, and maximum loop unrolling $K = 15$.
+End-to-end C benchmarks are compiled via \texttt{clang -O1 -emit-llvm -S} (verified with Clang 19.1.2; scalar intrinsics \texttt{@llvm.\{smax,smin,abs\}.i32} are canonicalized prior to lowering).
 Models are constructed analytically and executed with PyTorch in \texttt{float32} precision.
 No training, fine-tuning, or optimization is performed.
 
 \subsection{Results}
+
+We run two test suites covering 82 test cases in total:
+\begin{enumerate}
+    \item \textbf{Primitive weight suite (\texttt{tests/test\_primitives.py}):} \textbf{37/37 passing}, verifying all 11 active VM opcodes (\texttt{ADD}, \texttt{SUB}, \texttt{MUL}, \texttt{NEG}, \texttt{ABS}, \texttt{MOV}, \texttt{CONST}, \texttt{CMPL}, \texttt{CMPE}, \texttt{ROUND}, \texttt{RECIP}) as isolated analytical FFN weight matrices plus a 5-layer multi-instruction discriminant ($b^2 - 4ac$).
+    \item \textbf{End-to-end C compiler suite (\texttt{tests/test\_compiler.py}):} \textbf{45/45 passing} across \textbf{11 C functions} (\Cref{tab:results}).
+\end{enumerate}
 
 \begin{table}[h]
 \centering
@@ -290,22 +291,24 @@ No training, fine-tuning, or optimization is performed.
 \toprule
 \textbf{Function} & \textbf{Source} & \textbf{Layers} & \textbf{Cases} & \textbf{Pass} \\
 \midrule
-\texttt{fib(n)} & C $\to$ clang & 191 & 5 & 5/5 \\
-\texttt{power(x,n)} & C $\to$ clang & 160 & 4 & 4/4 \\
-\texttt{gcd(x,y)} & C $\to$ clang & 505 & 4 & 4/4 \\
 \texttt{max(a,b)} & C $\to$ clang & 3 & 3 & 3/3 \\
 \texttt{clamp(x,lo,hi)} & C $\to$ clang & 6 & 4 & 4/4 \\
-\texttt{abs(x)} & C $\to$ clang & 5 & 3 & 3/3 \\
+\texttt{my\_abs(x)} & C $\to$ clang & 5 & 3 & 3/3 \\
 \texttt{manhattan(x1,y1,x2,y2)} & C $\to$ clang & 12 & 2 & 2/2 \\
-\texttt{collatz\_step(n)} & C $\to$ clang & 149 & 5 & 5/5 \\
-\texttt{sum\_to\_n(n)} & C $\to$ clang & 20 & 4 & 4/4 \\
-\texttt{a / b} (signed) & C $\to$ clang & 29 & 6 & 6/6 \\
-\texttt{a \% b} (signed) & C $\to$ clang & 27 & 4 & 4/4 \\
+\texttt{fib(n)} & C $\to$ clang & 191 & 5 & 5/5 \\
+\texttt{power(x,n)} & C $\to$ clang & 160 & 3 & 3/3 \\
+\texttt{sum\_to\_n(n)} & C $\to$ clang & 20 & 3 & 3/3 \\
+\texttt{my\_div(a,b)} (\texttt{sdiv}) & C $\to$ clang & 29 & 5 & 5/5 \\
+\texttt{my\_rem(a,b)} (\texttt{srem}) & C $\to$ clang & 28 & 4 & 4/4 \\
+\texttt{collatz\_step(n)} & C $\to$ clang & 37 & 7 & 7/7 \\
+\texttt{gcd(x,y)} & C $\to$ clang & 520 & 6 & 6/6 \\
 \midrule
-\textbf{Total} & & & \textbf{44} & \textbf{44/44} \\
+\textbf{End-to-end total (11 functions)} & & & \textbf{45} & \textbf{45/45} \\
+\textbf{Primitive FFN suite (11 active opcodes)} & VM IR & 1--5 & \textbf{37} & \textbf{37/37} \\
+\textbf{Combined total} & & & \textbf{82} & \textbf{82/82} \\
 \bottomrule
 \end{tabular}
-\caption{Full regression results. All programs compiled from C via \texttt{clang -O1} to LLVM IR, then analytically compiled to transformer weights. Every test produces exact floating-point results.}
+\caption{Validation results from \texttt{tests/test\_compiler.py} and \texttt{tests/test\_primitives.py} (Clang 19.1.2, \texttt{-O1}, $K = 15$ unroll bound). Every test case executes through analytical \texttt{float32} weight matrices with exact integer results.}
 \label{tab:results}
 \end{table}
 
@@ -315,15 +318,15 @@ No training, fine-tuning, or optimization is performed.
 \centering
 \begin{tabular}{lccr}
 \toprule
-\textbf{Operation} & \textbf{Iterative (layers)} & \textbf{PWL Reciprocal (layers)} & \textbf{Speedup} \\
+\textbf{Program} & \textbf{Iterative (layers)} & \textbf{PWL Reciprocal (layers)} & \textbf{Reduction} \\
 \midrule
-\texttt{sdiv} & 1536 & 29 & 53$\times$ \\
-\texttt{srem} & 1536 & 27 & 57$\times$ \\
-\texttt{collatz\_step} & 384 & 149 & 2.6$\times$ \\
-\texttt{gcd} (per loop iter.) & $\sim$1415 & $\sim$505 & 2.8$\times$ \\
+\texttt{my\_div} (\texttt{sdiv}) & 1,812 & 29 & 62.5$\times$ \\
+\texttt{my\_rem} (\texttt{srem}) & 1,551 & 28 & 55.4$\times$ \\
+\texttt{collatz\_step} & 122 & 37 & 3.3$\times$ \\
+\texttt{gcd} ($K = 15$ unrolled) & 23,365 & 520 & 44.9$\times$ \\
 \bottomrule
 \end{tabular}
-\caption{Layer count reduction from iterative subtraction to PWL reciprocal division.}
+\caption{Measured layer count reduction from the pre-PWL iterative subtraction backend (archived \texttt{full\_compiler\_v2\_pre\_fast\_div.py}, 256-step subtractive \texttt{sdiv}/\texttt{srem} and 17-step \texttt{and x, 1}) to the PWL reciprocal backend (\texttt{lib/full\_compiler\_v2.py}) on identical Clang 19.1.2 \texttt{-O1} IR.}
 \label{tab:division}
 \end{table}
 
@@ -371,9 +374,9 @@ Beyond this, the analytical compilation framework could be extended to support:
 
 \section{Conclusion}
 
-We have presented a complete pipeline for analytically compiling C programs into transformer weights.
-The core insight---that piecewise-linear ReLU constructions can implement exact integer arithmetic including division in $O(1)$ layers---makes the compilation practical for nontrivial programs.
-Our 44/44 validation results, spanning loops, branches, nested control flow, and multi-opcode algorithms, demonstrate that transformers can be programmed rather than trained, producing models whose behavior is correct by construction.
+We have presented a complete pipeline for analytically compiling freestanding C programs into PyTorch transformer weights.
+The core insight---that piecewise-linear ReLU constructions can implement exact integer arithmetic including division and remainder in $O(1)$ layers---makes analytical compilation practical for nontrivial scalar integer programs.
+Our 82/82 validation results (37 isolated primitive-weight tests across all 11 active VM opcodes plus 45 end-to-end C test cases across 11 functions spanning loops, branches, nested control flow, and division-heavy algorithms) demonstrate that transformers can be programmed rather than trained, producing models whose behavior is correct by construction.
 
 The program \emph{is} the weights.
 

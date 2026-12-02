@@ -2,9 +2,7 @@
 
 Validates: full_compiler_v2.py (with weight_compiler_v2 backend)
 Each test: C source → clang -O1 → LLVM IR → analytical weights → exact execution.
-
-Note: GCD (srem-in-loop) has known precision drift with real FFN ROUND/RECIP
-when multiple loop iterations compound. Tracked separately.
+45 test cases across 11 C functions (including multi-iteration GCD via ROUND-snapped srem).
 """
 import os, sys
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "lib")))
@@ -79,7 +77,7 @@ int collatz_step(int n) {
     if (n%2==0) return n/2; else return 3*n+1;
 }""", "collatz_step", [([2], 1), ([3], 10), ([4], 2), ([7], 22), ([16], 8), ([32], 16), ([64], 32)])
 
-# --- Loops with division (known precision issue with multi-iteration srem) ---
+# --- Loops with division (srem with ROUND snap prevents multi-iteration drift) ---
 
 test("gcd", """
 int gcd(int x, int y) {
